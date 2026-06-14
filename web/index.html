@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>设备参数管控平台</title>
+    <style>
+        body { font-family: -apple-system, sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; background: #f5f5f5; }
+        h1 { color: #333; }
+        .card { background: white; border-radius: 8px; padding: 20px; margin: 16px 0; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .card h2 { margin-top: 0; color: #555; font-size: 16px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid #eee; }
+        th { background: #f9f9f9; font-weight: 600; }
+        button { background: #4CAF50; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; margin: 4px; }
+        button:hover { background: #45a049; }
+        button.danger { background: #f44336; }
+        input, select { padding: 6px 10px; border: 1px solid #ddd; border-radius: 4px; margin: 4px; }
+        .status { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+        .status.online { background: #4CAF50; }
+        .log { background: #1e1e1e; color: #d4d4d4; padding: 12px; border-radius: 4px; font-family: monospace; font-size: 13px; max-height: 200px; overflow-y: auto; }
+        .log .success { color: #4ec9b0; }
+        .log .error { color: #f48771; }
+        .log .info { color: #9cdcfe; }
+    </style>
+</head>
+<body>
+    <h1>🔧 设备参数管控平台</h1>
+
+    <div class="card">
+        <h2>在线设备</h2>
+        <div id="devices">加载中...</div>
+        <button onclick="refreshDevices()">刷新</button>
+        <button onclick="simulateDevice()">模拟设备上线</button>
+    </div>
+
+    <div class="card">
+        <h2>参数管理</h2>
+        <div style="margin-bottom: 12px;">
+            <input id="paramDevice" placeholder="设备ID" value="device-001">
+            <input id="paramName" placeholder="参数名" value="temperature_threshold">
+            <input id="paramValue" placeholder="参数值" value="85">
+            <select id="paramType">
+                <option value="int">int</option>
+                <option value="string">string</option>
+                <option value="float">float</option>
+                <option value="bool">bool</option>
+            </select>
+            <button onclick="createParam()">保存参数</button>
+        </div>
+        <table>
+            <thead><tr><th>设备</th><th>参数名</th><th>值</th><th>类型</th><th>操作</th></tr></thead>
+            <tbody id="paramList"></tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h2>参数下发（带确认）</h2>
+        <div>
+            <input id="sendDevice" placeholder="设备ID" value="device-001">
+            <input id="sendParams" placeholder="参数名(逗号分隔)" value="temperature_threshold">
+            <button onclick="sendParams()">下发并等待确认</button>
+        </div>
+        <div id="sendResult" class="log" style="margin-top: 12px;"></div>
+    </div>
+
+    <script>
+        const logEl = document.getElementById('sendResult');
+        function addLog(msg, type) {
+            const time = new Date().toLocaleTimeString();
+            logEl.innerHTML += `<div class="${type}">[${time}] ${msg}</div>`;
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        async function refreshDevices() {
+            const res = await fetch('/api/devices');
+            const devices = await res.json();
+            const el = document.getElementById('devices');
+            if (devices.length === 0) {
+                el.innerHTML = '<p style="color:#999">暂无在线设备</p>';
+                return;
+            }
+            el.innerHTML = '<table><thead><tr><th>设备ID</th><th>连接时间</th></tr></thead><tbody>' +
+                devices.map(d => `<tr><td><span class="status online"></span>${d.deviceId}</td><td>${d.connectedAt}</td></tr>`).join('') +
+                '</tbody></table>';
+        }
+
+        async function createParam() {
+            const body = {
+                deviceId: document.getElementById('paramDevice').value,
+                name: document.getElementById('paramName').value,
+                value: document.getElementById('paramValue').value,
+                valueType: document.getElementById('paramType').value,
+                label: document.getElementById('paramName').value,
+            };
+            const res = await fetch('/api/params', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+            const data = await res.json();
+            if (data.error) { alert(data.error); return; }
+            loadParams();
+        }
+
+        async function loadParams() {
+            const res = await fetch('/api/params');
+            const params = await res.json();
+            const el = document.getElementById('paramList');
+            if (!params || params.length === 0) { el.innerHTML = '<tr><td colspan="5" style="color:#999">暂无参数</td></tr>'; return; }
+            el.innerHTML = params.map(p =>
+                `<tr><td>${p.deviceId}</td><td>${p.name}</td><td>${p.value}</td><td>${p.valueType}</td><td><button onclick="sendOne('${p.deviceId}','${p.name}')">下发</button></td></tr>`
+            ).join('');
+        }
+
+        async function sendParams() {
+            const deviceId = document.getElementById('sendDevice').value;
+            const paramNames = document.getElementById('sendParams').value.split(',').map(s => s.trim());
+            addLog(`下发参数到 ${deviceId}: [${paramNames.join(', ')}]`, 'info');
+
+            const res = await fetch('/api/params/send', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ deviceId, paramNames })
+            });
+            const data = await res.json();
+            if (data.error) {
+                addLog(`❌ 下发失败: ${data.error}`, 'error');
+            } else {
+                addLog(`✅ ${data.message}`, 'success');
+            }
+        }
+
+        function sendOne(deviceId, paramName) {
+            document.getElementById('sendDevice').value = deviceId;
+            document.getElementById('sendParams').value = paramName;
+            sendParams();
+        }
+
+        // 模拟设备连接
+        let simWs = null;
+        function simulateDevice() {
+            if (simWs) { simWs.close(); }
+            const deviceId = 'device-001';
+            simWs = new WebSocket(`ws://${location.host}/ws?deviceId=${deviceId}`);
+            simWs.onopen = () => {
+                addLog(`🟢 模拟设备 ${deviceId} 已上线`, 'success');
+                refreshDevices();
+            };
+            simWs.onmessage = (e) => {
+                const msg = JSON.parse(e.data);
+                addLog(`📩 设备收到消息: type=${msg.type} id=${msg.id}`, 'info');
+                if (msg.type === 'param_update') {
+                    // 模拟设备处理参数（1秒后确认）
+                    setTimeout(() => {
+                        const confirm = {
+                            id: msg.id,
+                            type: 'param_confirm',
+                            payload: JSON.stringify({ msgId: msg.id, code: 0, error: '' })
+                        };
+                        simWs.send(JSON.stringify(confirm));
+                        addLog(`📤 设备确认参数已应用: msgId=${msg.id}`, 'success');
+                    }, 1000);
+                }
+            };
+            simWs.onclose = () => {
+                addLog(`🔴 模拟设备已断开`, 'error');
+                refreshDevices();
+            };
+        }
+
+        // 初始化
+        refreshDevices();
+        loadParams();
+    </script>
+</body>
+</html>
